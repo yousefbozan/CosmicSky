@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "715005207789",
+    "project_id": "nivovax",
+    "storage_bucket": "nivovax.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:715005207789:android:19539390f7f69bf1f258e4",
+        "android_client_info": {
+          "package_name": "com.example.nivovax"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBxgUvAMqQ84gxrdU63EUbRn65yqCfpbIQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ], 
+  "configuration_version": "1"
+}

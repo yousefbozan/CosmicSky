@@ -1,9 +1,97 @@
 import 'package:flutter/material.dart';
-import 'main_layout.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:provider/provider.dart';
+import '../theme/app_settings.dart';
 import 'register_screen.dart';
+import 'forgot_password_screen.dart';
+import '../services/auth_service.dart';
+import '../utils/firebase_error_helper.dart';
+import 'main_layout.dart';
 
-class LoginScreen extends StatelessWidget {
+class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
+
+  @override
+  State<LoginScreen> createState() => _LoginScreenState();
+}
+
+class _LoginScreenState extends State<LoginScreen> {
+  // Giriş bilgilerini yakalamak için controller'lar
+  final TextEditingController _emailController = TextEditingController();
+  final TextEditingController _passwordController = TextEditingController();
+  bool _isObscure = true;
+
+  // Giriş kontrol fonksiyonu
+  Future<void> _handleLogin() async {
+    String email = _emailController.text.trim();
+    String password = _passwordController.text.trim();
+
+    // 1. Boş alan kontrolü
+    if (email.isEmpty || password.isEmpty) {
+      _showSnackbar("Lütfen e-posta ve şifrenizi girin!", Colors.orange);
+      return;
+    }
+
+    try {
+      // Firebase Giriş
+      final user = await AuthService().login(email, password);
+
+      if (user != null) {
+        debugPrint('Giriş başarılı: ${user.email}');
+        _showSnackbar("Hoş geldiniz!", Colors.green);
+
+        if (mounted) {
+          context.read<AppSettings>().setGuest(false);
+          // Kesin çözüm için Navigator'ı temizleyerek ana sayfaya git
+          Navigator.of(context).pushAndRemoveUntil(
+            MaterialPageRoute(builder: (context) => const MainLayout()),
+            (route) => false,
+          );
+        }
+      }
+    } on FirebaseAuthException catch (e) {
+      _showSnackbar(getFirebaseErrorMessage(e.code), Colors.red);
+    } catch (e) {
+      _showSnackbar('Beklenmedik bir hata oluştu.', Colors.red);
+    }
+  }
+
+  Future<void> _handleGuestLogin() async {
+    try {
+      final user = await AuthService().loginAnonymously();
+      if (user != null) {
+        _showSnackbar("Misafir olarak devam ediliyor.", Colors.blue);
+        if (mounted) {
+          context.read<AppSettings>().setGuest(true);
+          Navigator.of(context).pushAndRemoveUntil(
+            MaterialPageRoute(builder: (context) => const MainLayout()),
+            (route) => false,
+          );
+        }
+      }
+    } on FirebaseAuthException catch (e) {
+      debugPrint("Giriş Hatası: ${e.code}");
+      String msg = getFirebaseErrorMessage(e.code);
+      if (e.code == 'operation-not-allowed') {
+        msg =
+            "Misafir girişi Firebase konsolunda kapalı. Lütfen yöneticiyle iletişime geçin.";
+      }
+      _showSnackbar(msg, Colors.red);
+    } catch (e) {
+      debugPrint("Giriş Hatası: $e");
+      _showSnackbar('Misafir girişi başarısız oldu.', Colors.red);
+    }
+  }
+
+  void _showSnackbar(String message, Color color) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: color,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -15,84 +103,60 @@ class LoginScreen extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const SizedBox(height: 80),
-
-              // Logo
-              Center(
-                child: Container(
-                  height: 100,
-                  width: 100,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF6366F1).withOpacity(0.1),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(
-                    Icons.auto_stories_rounded,
-                    size: 50,
-                    color: Color(0xFF6366F1),
-                  ),
-                ),
-              ),
-
-              const SizedBox(height: 40),
-
+              const SizedBox(height: 100),
               const Text(
                 'Tekrar Hos Geldin!',
                 style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900),
               ),
-
               const SizedBox(height: 10),
-
               const Text(
-                'NIVOVAX dunyasina giris yap ve okuma seruvenine devam et.',
+                'Nivovax dünyasına giriş yap ve okuma listene devam et.',
                 style: TextStyle(fontSize: 15, color: Colors.grey, height: 1.5),
               ),
-
               const SizedBox(height: 40),
 
-              // Email
-              _buildTextField('E-posta Adresi', Icons.email_outlined),
-
+              // Email Alanı
+              _buildTextField(
+                'E-posta Adresi',
+                Icons.email_outlined,
+                _emailController,
+              ),
               const SizedBox(height: 20),
 
-              // 🔥 Goz ikonlu sifre alani
-              const PasswordField(
-                label: 'Sifre',
-                icon: Icons.lock_outline_rounded,
-              ),
+              // Şifre Alanı
+              _buildPasswordField(),
 
-              // Sifremi unuttum
+              const SizedBox(height: 10),
               Align(
                 alignment: Alignment.centerRight,
                 child: TextButton(
-                  onPressed: () {},
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => const ForgotPasswordScreen(),
+                      ),
+                    );
+                  },
                   child: const Text(
-                    'Sifremi Unuttum?',
-                    style: TextStyle(
-                      color: Color(0xFF6366F1),
-                      fontWeight: FontWeight.bold,
-                    ),
+                    'Sifremi Unuttum',
+                    style: TextStyle(color: Color(0xFF6366F1)),
                   ),
                 ),
               ),
 
+              const SizedBox(height: 20),
+              _buildLoginButton(),
+              const SizedBox(height: 15),
+              _buildGuestButton(),
+
               const SizedBox(height: 30),
-
-              // Giris yap
-              _buildGradientButton(context),
-
-              const SizedBox(height: 40),
-
-              // Kayit ol
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const Text(
-                    'Hesabin yok mu?',
-                    style: TextStyle(color: Colors.grey),
-                  ),
-                  TextButton(
-                    onPressed: () {
+                  const Text("Hesabın yok mu? "),
+                  GestureDetector(
+                    onTap: () {
                       Navigator.push(
                         context,
                         MaterialPageRoute(
@@ -101,7 +165,7 @@ class LoginScreen extends StatelessWidget {
                       );
                     },
                     child: const Text(
-                      'Kayit Ol',
+                      "Hemen Kaydol",
                       style: TextStyle(
                         color: Color(0xFF6366F1),
                         fontWeight: FontWeight.bold,
@@ -117,7 +181,11 @@ class LoginScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildTextField(String label, IconData icon) {
+  Widget _buildTextField(
+    String label,
+    IconData icon,
+    TextEditingController controller,
+  ) {
     return Container(
       decoration: BoxDecoration(
         color: const Color(0xFFF9FAFB),
@@ -125,6 +193,7 @@ class LoginScreen extends StatelessWidget {
         border: Border.all(color: const Color(0xFFE5E7EB)),
       ),
       child: TextField(
+        controller: controller,
         decoration: InputDecoration(
           hintText: label,
           prefixIcon: Icon(icon, color: Colors.grey, size: 22),
@@ -135,7 +204,40 @@ class LoginScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildGradientButton(BuildContext context) {
+  Widget _buildPasswordField() {
+    return Container(
+      decoration: BoxDecoration(
+        color: const Color(0xFFF9FAFB),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: const Color(0xFFE5E7EB)),
+      ),
+      child: TextField(
+        controller: _passwordController,
+        obscureText: _isObscure,
+        decoration: InputDecoration(
+          hintText: 'Sifre',
+          prefixIcon: const Icon(
+            Icons.lock_outline_rounded,
+            color: Colors.grey,
+            size: 22,
+          ),
+          suffixIcon: IconButton(
+            icon: Icon(
+              _isObscure
+                  ? Icons.visibility_off_outlined
+                  : Icons.visibility_outlined,
+              color: Colors.grey,
+            ),
+            onPressed: () => setState(() => _isObscure = !_isObscure),
+          ),
+          border: InputBorder.none,
+          contentPadding: const EdgeInsets.symmetric(vertical: 18),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLoginButton() {
     return Container(
       width: double.infinity,
       height: 60,
@@ -146,7 +248,7 @@ class LoginScreen extends StatelessWidget {
         borderRadius: BorderRadius.circular(20),
         boxShadow: [
           BoxShadow(
-            color: const Color(0xFF6366F1).withOpacity(0.3),
+            color: const Color(0xFF6366F1).withValues(alpha: 0.3),
             blurRadius: 12,
             offset: const Offset(0, 6),
           ),
@@ -160,12 +262,7 @@ class LoginScreen extends StatelessWidget {
             borderRadius: BorderRadius.circular(20),
           ),
         ),
-        onPressed: () {
-          Navigator.pushReplacement(
-            context,
-            MaterialPageRoute(builder: (context) => const MainLayout()),
-          );
-        },
+        onPressed: _handleLogin,
         child: const Text(
           'Giris Yap',
           style: TextStyle(
@@ -177,53 +274,26 @@ class LoginScreen extends StatelessWidget {
       ),
     );
   }
-}
 
-//
-// 🔽 🔽 🔽 GOZ IKONLU SIFRE WIDGET'I 🔽 🔽 🔽
-//
-
-class PasswordField extends StatefulWidget {
-  final String label;
-  final IconData icon;
-
-  const PasswordField({super.key, required this.label, required this.icon});
-
-  @override
-  State<PasswordField> createState() => _PasswordFieldState();
-}
-
-class _PasswordFieldState extends State<PasswordField> {
-  bool _isObscure = true;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        color: const Color(0xFFF9FAFB),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xFFE5E7EB)),
-      ),
-      child: TextField(
-        obscureText: _isObscure,
-        decoration: InputDecoration(
-          hintText: widget.label,
-          prefixIcon: Icon(widget.icon, color: Colors.grey, size: 22),
-          suffixIcon: IconButton(
-            icon: Icon(
-              _isObscure
-                  ? Icons.visibility_off_outlined
-                  : Icons.visibility_outlined,
-              color: Colors.grey,
-            ),
-            onPressed: () {
-              setState(() {
-                _isObscure = !_isObscure;
-              });
-            },
+  Widget _buildGuestButton() {
+    return SizedBox(
+      width: double.infinity,
+      height: 60,
+      child: OutlinedButton(
+        style: OutlinedButton.styleFrom(
+          side: const BorderSide(color: Color(0xFFE5E7EB)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
           ),
-          border: InputBorder.none,
-          contentPadding: const EdgeInsets.symmetric(vertical: 18),
+        ),
+        onPressed: _handleGuestLogin,
+        child: const Text(
+          'Giriş Yapmadan Devam Et',
+          style: TextStyle(
+            color: Color(0xFF6B7280),
+            fontSize: 16,
+            fontWeight: FontWeight.w600,
+          ),
         ),
       ),
     );

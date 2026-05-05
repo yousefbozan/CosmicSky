@@ -1,309 +1,818 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/cupertino.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:firebase_storage/firebase_storage.dart';
+import 'dart:io';
 
-class ProfileScreen extends StatelessWidget {
-  const ProfileScreen({super.key});
+import '../services/DBHelper.dart';
+import '../services/auth_service.dart';
+import '../services/book_service.dart';
+import '../widgets/profile_insights_widgets.dart';
+import 'follow_list_screen.dart';
+import 'settings_screen.dart';
+import 'login_screen.dart';
+import '../l10n/app_localizations.dart';
+import '../models/book.dart';
 
-  // AYARLAR MENÜSÜNÜ AÇAN FONKSİYON
-  void _showSettingsMenu(BuildContext context) {
-    showModalBottomSheet(
-      context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(30)),
-      ),
-      builder: (context) {
-        return Container(
-          padding: const EdgeInsets.symmetric(vertical: 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // HATA BURADAYDI: .only(bottom: 20) olarak düzelttik
-              Container(
-                width: 40,
-                height: 4,
-                margin: const EdgeInsets.only(bottom: 20),
-                decoration: BoxDecoration(
-                  color: Colors.grey.shade300,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-              _settingsTile(
-                Icons.notifications_none_rounded,
-                'Bildirim Ayarları',
-                Colors.blue,
-                () {},
-              ),
-              _settingsTile(
-                Icons.lock_outline_rounded,
-                'Gizlilik ve Güvenlik',
-                Colors.green,
-                () {},
-              ),
-              _settingsTile(
-                Icons.language_rounded,
-                'Dil Seçenekleri',
-                Colors.orange,
-                () {},
-              ),
-              _settingsTile(
-                Icons.help_outline_rounded,
-                'Yardım Merkezi',
-                Colors.purple,
-                () {},
-              ),
-              const Divider(),
-              _settingsTile(Icons.logout_rounded, 'Çıkış Yap', Colors.red, () {
-                Navigator.pop(context);
-                // Çıkış işlemleri buraya
-              }),
-              const SizedBox(height: 20),
-            ],
-          ),
-        );
-      },
-    );
-  }
+class ProfileScreen extends StatefulWidget {
+  const ProfileScreen({
+    super.key,
+    this.onOpenEndDrawer,
+    this.onNavigateToLibrary,
+    this.onNavigateToFeed,
+  });
 
-  Widget _settingsTile(
-    IconData icon,
-    String title,
-    Color color,
-    VoidCallback onTap,
-  ) {
-    return ListTile(
-      leading: CircleAvatar(
-        backgroundColor: color.withOpacity(0.1),
-        child: Icon(icon, color: color, size: 20),
-      ),
-      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w500)),
-      trailing: const Icon(
-        Icons.arrow_forward_ios,
-        size: 14,
-        color: Colors.grey,
-      ),
-      onTap: onTap,
-    );
-  }
+  final VoidCallback? onOpenEndDrawer;
+  final VoidCallback? onNavigateToLibrary;
+  final VoidCallback? onNavigateToFeed;
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.white,
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        elevation: 0,
-        title: const Text(
-          'Profilim',
-          style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
+  State<ProfileScreen> createState() => _ProfileScreenState();
+}
+
+class _ProfileScreenState extends State<ProfileScreen> {
+  late Future<Map<String, dynamic>> _future;
+  final AuthService _authService = AuthService();
+  final BookService _bookService = BookService();
+
+  @override
+  void initState() {
+    super.initState();
+    _future = _load();
+  }
+
+  Future<Map<String, dynamic>> _load() async {
+    final db = DBHelper();
+    final uid = _authService.currentUid;
+
+    Map<String, dynamic>? firestoreUser;
+    List<Book> userBooks = [];
+
+    if (uid != null) {
+      await _authService.ensureUserDocument();
+      firestoreUser = await _authService.getUserData(uid);
+      userBooks = await _bookService.fetchUserLibrary(uid);
+    }
+
+    final insights = await db.getProfileInsightsBundle();
+
+    return {
+      ...insights,
+      'firestoreUser': firestoreUser,
+      'userBooks': userBooks,
+    };
+  }
+
+  Future<void> _refresh() async {
+    setState(() => _future = _load());
+  }
+
+  Future<void> _updateProfileImage() async {
+    final picker = ImagePicker();
+    // Galeriden resim seç
+    final XFile? pickedFile = await picker.pickImage(
+      source: ImageSource.gallery,
+      imageQuality: 50, // Boyutu küçültmek için kaliteyi düşürelim
+      maxWidth: 500,
+    );
+
+    if (pickedFile != null) {
+      try {
+        final uid = _authService.currentUid;
+        if (uid == null) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Oturum açmanız gerekiyor.')),
+            );
+          }
+          return;
+        }
+
+        if (_authService.isGuest) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Misafir kullanıcılar profil fotoğrafı ekleyemez.',
+                ),
+              ),
+            );
+          }
+          return;
+        }
+
+        // 1. Firebase Storage'a yükle
+        final storageRef = FirebaseStorage.instance
+            .ref()
+            .child('user_avatars')
+            .child('$uid.jpg');
+
+        debugPrint('Fotoğraf yükleniyor: ${pickedFile.path}');
+        await storageRef.putFile(File(pickedFile.path));
+        debugPrint('Fotoğraf yüklendi');
+
+        // 2. Yüklenen resmin URL'sini al
+        final String downloadUrl = await storageRef.getDownloadURL();
+        debugPrint('Download URL: $downloadUrl');
+
+        // 3. Firestore'u güncelle
+        await FirebaseFirestore.instance.collection('users').doc(uid).update({
+          'avatarUrl': downloadUrl,
+        });
+        debugPrint('Firestore güncellendi');
+
+        // 4. Ekranı yenile
+        _refresh();
+
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Profil fotoğrafı güncellendi!')),
+          );
+        }
+      } catch (e) {
+        debugPrint('Fotoğraf yükleme hatası: $e');
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Hata: $e'), backgroundColor: Colors.red),
+          );
+        }
+      }
+    }
+  }
+
+  void _showEditProfileSheet(
+    BuildContext context,
+    Map<String, dynamic>? user,
+    String name,
+    String handle,
+    String bio,
+  ) {
+    if (_authService.isGuest) {
+      _showGuestRestrictionDialog(context);
+      return;
+    }
+    final nameController = TextEditingController(text: name);
+    final handleController = TextEditingController(
+      text: handle.replaceAll('@', ''),
+    );
+    final bioController = TextEditingController(text: bio);
+    final l10n = AppLocalizations.of(context);
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (context) => Container(
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(25)),
         ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.settings_outlined, color: Colors.black),
-            onPressed: () => _showSettingsMenu(context), // BURADA ÇAĞIRIYORUZ
-          ),
-        ],
-      ),
-      body: SingleChildScrollView(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.of(context).viewInsets.bottom + 20,
+          left: 20,
+          right: 20,
+          top: 20,
+        ),
         child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            Text(
+              l10n?.translate('edit_profile') ?? 'Profili Düzenle',
+              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+              textAlign: TextAlign.center,
+            ),
             const SizedBox(height: 20),
-
-            // PROFİL ÜST ALANI
-            Center(
-              child: Column(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: const Color(0xFF6366F1),
-                        width: 2,
-                      ),
-                    ),
-                    child: const CircleAvatar(
-                      radius: 50,
-                      backgroundImage: NetworkImage(
-                        'https://i.pravatar.cc/150?u=zeynep',
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 15),
-                  const Text(
-                    'Zeynep Yılmaz',
-                    style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
-                  ),
-                  const Text(
-                    '@zeynepy',
-                    style: TextStyle(color: Colors.grey, fontSize: 16),
-                  ),
-                ],
+            TextField(
+              controller: nameController,
+              decoration: InputDecoration(
+                labelText: l10n?.translate('name') ?? 'İsim Soyisim',
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(15),
+                ),
               ),
             ),
-
-            // İSTATİSTİKLER
-            Padding(
-              padding: const EdgeInsets.all(24.0),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  _buildStatCard(
-                    'Okunan',
-                    '42',
-                    Colors.blue.shade50,
-                    Colors.blue,
-                  ),
-                  _buildStatCard(
-                    'Takipçi',
-                    '1.2k',
-                    Colors.purple.shade50,
-                    Colors.purple,
-                  ),
-                  _buildStatCard(
-                    'Puan',
-                    '2845',
-                    Colors.orange.shade50,
-                    Colors.orange,
-                  ),
-                ],
+            const SizedBox(height: 15),
+            TextField(
+              controller: handleController,
+              decoration: InputDecoration(
+                labelText: l10n?.translate('username') ?? 'Kullanıcı Adı',
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(15),
+                ),
+                prefixText: '@',
               ),
             ),
-
-            // OKUDUĞUM KİTAPLAR BAŞLIĞI
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24.0),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    'Okuduğum Kitaplar',
-                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-                  ),
-                  TextButton(onPressed: () {}, child: const Text('Tümünü Gör')),
-                ],
+            const SizedBox(height: 15),
+            TextField(
+              controller: bioController,
+              maxLines: 3,
+              decoration: InputDecoration(
+                labelText: l10n?.translate('about_me') ?? 'Hakkımda',
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(15),
+                ),
               ),
             ),
-
-            // KİTAP LİSTESİ
-            _buildBookItem(
-              'Sessizliğin Şiirleri',
-              'Elif Şafak',
-              '85%',
-              Colors.amber.shade100,
+            const SizedBox(height: 20),
+            ElevatedButton(
+              onPressed: () async {
+                final newName = nameController.text.trim();
+                final newHandle = handleController.text.trim();
+                final newBio = bioController.text.trim();
+                if (newName.isNotEmpty) {
+                  try {
+                    await FirebaseFirestore.instance
+                        .collection('users')
+                        .doc(_authService.currentUid)
+                        .update({
+                          'username': newName,
+                          'handle': newHandle,
+                          'bio': newBio,
+                        });
+                    if (context.mounted) Navigator.pop(context);
+                    _refresh();
+                  } catch (e) {
+                    debugPrint('Update Error: $e');
+                  }
+                }
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF6366F1),
+                padding: const EdgeInsets.symmetric(vertical: 15),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(15),
+                ),
+              ),
+              child: Text(
+                l10n?.translate('save') ?? 'Kaydet',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
             ),
-            _buildBookItem(
-              'Gökyüzü Yolcuları',
-              'Jules Verne',
-              '100%',
-              Colors.blue.shade100,
-            ),
-            _buildBookItem(
-              'Zamanın İzi',
-              'İlber Ortaylı',
-              '30%',
-              Colors.green.shade100,
-            ),
-
-            const SizedBox(height: 30),
           ],
         ),
       ),
     );
   }
 
-  // Önceki _buildStatCard ve _buildBookItem fonksiyonlarını buraya eklemeyi unutma bro (Aynısı kalacak)
-  Widget _buildStatCard(
-    String label,
-    String value,
-    Color bgColor,
-    Color textColor,
-  ) {
-    return Container(
-      width: 100,
-      padding: const EdgeInsets.symmetric(vertical: 16),
-      decoration: BoxDecoration(
-        color: bgColor,
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Column(
-        children: [
-          Text(
-            value,
-            style: TextStyle(
-              color: textColor,
-              fontSize: 20,
-              fontWeight: FontWeight.bold,
-            ),
+  void _showGuestRestrictionDialog(BuildContext context) {
+    showCupertinoDialog(
+      context: context,
+      builder: (context) => CupertinoAlertDialog(
+        title: const Text('Kayıt olmanız gerekiyor'),
+        content: const Text(
+          'Profilinizi düzenlemek için bir hesap oluşturmalısınız.',
+        ),
+        actions: [
+          CupertinoDialogAction(
+            child: const Text('Vazgeç'),
+            onPressed: () => Navigator.pop(context),
           ),
-          const SizedBox(height: 4),
-          Text(
-            label,
-            style: TextStyle(color: textColor.withOpacity(0.7), fontSize: 12),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            child: const Text('Kayıt Ol'),
+            onPressed: () {
+              Navigator.pop(context);
+              Navigator.pushAndRemoveUntil(
+                context,
+                MaterialPageRoute(builder: (context) => const LoginScreen()),
+                (route) => false,
+              );
+            },
           ),
         ],
       ),
     );
   }
 
-  Widget _buildBookItem(
-    String title,
-    String author,
-    String progress,
-    Color color,
-  ) {
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.grey.shade100),
-        boxShadow: [
-          BoxShadow(color: Colors.black.withOpacity(0.02), blurRadius: 10),
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final uid = _authService.currentUid;
+
+    return Scaffold(
+      backgroundColor: const Color(0xFFF8F9FE),
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        elevation: 0,
+        title: Text(
+          l10n?.translate('profile') ?? 'Profilim',
+          style: const TextStyle(
+            color: Colors.black,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        actions: [
+          IconButton(
+            icon: const Icon(
+              Icons.menu_rounded,
+              color: Colors.black87,
+              size: 28,
+            ),
+            onPressed: widget.onOpenEndDrawer,
+          ),
+          IconButton(
+            icon: const Icon(Icons.settings_outlined, color: Colors.black),
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (context) => const SettingsScreen()),
+              );
+            },
+          ),
         ],
       ),
-      child: Row(
-        children: [
-          Container(
-            width: 50,
-            height: 70,
-            decoration: BoxDecoration(
-              color: color,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: const Icon(Icons.book, color: Colors.white),
-          ),
-          const SizedBox(width: 15),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 16,
+      body: RefreshIndicator(
+        onRefresh: _refresh,
+        color: const Color(0xFF6366F1),
+        child: uid == null
+            ? const Center(child: Text('Lütfen giriş yapın.'))
+            : StreamBuilder<DocumentSnapshot>(
+                stream: _authService.getUserStream(uid),
+                builder: (context, userSnapshot) {
+                  return FutureBuilder<Map<String, dynamic>>(
+                    future: _future,
+                    builder: (context, snapshot) {
+                      if (snapshot.connectionState == ConnectionState.waiting ||
+                          !userSnapshot.hasData) {
+                        return const Center(
+                          child: CircularProgressIndicator(
+                            color: Color(0xFF6366F1),
+                          ),
+                        );
+                      }
+
+                      final data = snapshot.data ?? {};
+                      final fireUser =
+                          userSnapshot.data!.data() as Map<String, dynamic>?;
+                      final summary =
+                          data['summary'] as Map<String, dynamic>? ?? {};
+                      final stats =
+                          fireUser?['stats'] as Map<String, dynamic>? ?? {};
+
+                      final name =
+                          fireUser?['username'] ?? _authService.getDisplayName;
+                      final handleRaw = fireUser?['handle'] ?? '';
+                      final handle = handleRaw.isEmpty
+                          ? '@okur'
+                          : (handleRaw.startsWith('@')
+                                ? handleRaw
+                                : '@$handleRaw');
+                      final location = fireUser?['location'] ?? 'Batman';
+                      final bio = fireUser?['bio'] ?? '';
+                      final avatarUrl = fireUser?['avatarUrl'] as String?;
+
+                      return ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.only(bottom: 32),
+                        children: [
+                          const SizedBox(height: 16),
+                          _buildProfileHeader(
+                            name,
+                            handle,
+                            location,
+                            bio,
+                            avatarUrl,
+                            fireUser,
+                            l10n,
+                          ),
+                          const SizedBox(height: 24),
+                          StreamBuilder<QuerySnapshot>(
+                            stream: FirebaseFirestore.instance
+                                .collection('akis')
+                                .where('userUid', isEqualTo: uid)
+                                .snapshots(),
+                            builder: (context, quoteSnapshot) {
+                              final quoteCount =
+                                  quoteSnapshot.data?.docs.length ?? 0;
+                              return _buildStatsRow(
+                                uid,
+                                summary['total'] ?? 0,
+                                quoteCount,
+                                stats['followers'] ?? 0,
+                                stats['following'] ?? 0,
+                                l10n,
+                              );
+                            },
+                          ),
+                          const SizedBox(height: 32),
+                          _buildSectionTitle(
+                            l10n?.translate('badges') ?? 'Rozetler',
+                          ),
+                          _buildBadgesSection(
+                            fireUser?.containsKey('badges') == true
+                                ? fireUser!['badges'] as List<dynamic>?
+                                : null,
+                          ),
+                          const SizedBox(height: 32),
+                          if (data['heatLevels'] != null) ...[
+                            _buildSectionTitle(
+                              l10n?.translate('reading_habit') ??
+                                  'Okuma Alışkanlığı',
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 20,
+                              ),
+                              child: ReadingHeatMapGit(
+                                levels: List<int>.from(data['heatLevels']),
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 32),
+                          _buildSectionTitle(
+                            l10n?.translate('my_library') ?? 'Kütüphanem',
+                          ),
+                          _buildLibraryPreview(data['userBooks'] ?? []),
+                        ],
+                      );
+                    },
+                  );
+                },
+              ),
+      ),
+    );
+  }
+
+  Widget _buildBadgesSection(List<dynamic>? rawBadges) {
+    if (rawBadges == null || rawBadges.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(horizontal: 20),
+        child: Text(
+          'İlk rozetini kazanmak için bir alıntı paylaş! 🚀',
+          style: TextStyle(color: Colors.grey, fontStyle: FontStyle.italic),
+        ),
+      );
+    }
+
+    try {
+      final badges = rawBadges
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+      return ReadingBadgesRow(badges: badges);
+    } catch (e) {
+      debugPrint("Badges işleme hatası: $e");
+      return const Padding(
+        padding: EdgeInsets.symmetric(horizontal: 20),
+        child: Text(
+          'Rozetler yüklenirken hata oluştu.',
+          style: TextStyle(color: Colors.grey, fontStyle: FontStyle.italic),
+        ),
+      );
+    }
+  }
+
+  Widget _buildProfileHeader(
+    String name,
+    String handle,
+    String location,
+    String bio,
+    String? avatarUrl,
+    Map<String, dynamic>? user,
+    AppLocalizations? l10n,
+  ) {
+    final isBatman = location.toLowerCase().contains('batman');
+
+    return Column(
+      children: [
+        GestureDetector(
+          onTap: _updateProfileImage,
+          child: Stack(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(4),
+                decoration: const BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: LinearGradient(
+                    colors: [
+                      Color(0xFF6366F1),
+                      Color(0xFFAD76FF),
+                      Color(0xFF3B82F6),
+                    ],
                   ),
                 ),
-                Text(
-                  author,
-                  style: const TextStyle(color: Colors.grey, fontSize: 13),
+                child: CircleAvatar(
+                  radius: 50,
+                  backgroundColor: Colors.white,
+                  child: CircleAvatar(
+                    radius: 46,
+                    backgroundColor: const Color(
+                      0xFF6366F1,
+                    ).withValues(alpha: 0.1),
+                    backgroundImage: avatarUrl != null
+                        ? CachedNetworkImageProvider(avatarUrl)
+                        : null,
+                    child: avatarUrl == null
+                        ? Text(
+                            name.isNotEmpty ? name[0].toUpperCase() : 'K',
+                            style: const TextStyle(
+                              fontSize: 32,
+                              fontWeight: FontWeight.bold,
+                              color: Color(0xFF6366F1),
+                            ),
+                          )
+                        : null,
+                  ),
                 ),
-              ],
+              ),
+              Positioned(
+                bottom: 0,
+                right: 0,
+                child: Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: const BoxDecoration(
+                    color: Color(0xFF6366F1),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.camera_alt,
+                    size: 18,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(
+              name,
+              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+            ),
+            if (isBatman) ...[
+              const SizedBox(width: 8),
+              Tooltip(
+                message:
+                    l10n?.translate('batman_member') ?? 'Batman Lansman Üyesi',
+                child: const Icon(
+                  Icons.verified_rounded,
+                  color: Color(0xFF6366F1),
+                  size: 20,
+                ),
+              ),
+            ],
+          ],
+        ),
+        Text(handle, style: const TextStyle(color: Colors.grey, fontSize: 14)),
+        if (bio.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 40),
+            child: Text(
+              bio,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.grey.shade600, fontSize: 13),
             ),
           ),
-          Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: const Color(0xFFF3F4F6),
-              borderRadius: BorderRadius.circular(10),
+        ],
+        const SizedBox(height: 12),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Icon(
+              Icons.location_on_rounded,
+              size: 14,
+              color: Color(0xFF6366F1),
             ),
-            child: Text(
-              progress,
-              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+            const SizedBox(width: 4),
+            Text(
+              location,
+              style: const TextStyle(
+                color: Color(0xFF6366F1),
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        ElevatedButton(
+          onPressed: () =>
+              _showEditProfileSheet(context, user, name, handle, bio),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: const Color(0xFF6366F1),
+            foregroundColor: Colors.white,
+            elevation: 0,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+          ),
+          child: Text(l10n?.translate('edit_profile') ?? 'Profili Düzenle'),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildStatsRow(
+    String uid,
+    int totalBooks,
+    int quotes,
+    int followers,
+    int following,
+    AppLocalizations? l10n,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: Row(
+        children: [
+          Expanded(
+            child: _statCard(
+              '📚',
+              totalBooks.toString(),
+              l10n?.translate('stats_books') ?? 'Kitap',
+              null,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: _statCard(
+              '✍️',
+              quotes.toString(),
+              l10n?.translate('stats_quotes') ?? 'Alıntı',
+              widget.onNavigateToFeed,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: _statCard(
+              '👥',
+              followers.toString(),
+              l10n?.translate('stats_followers') ?? 'Takipçi',
+              () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => FollowListScreen(
+                      uid: uid,
+                      mode: FollowListMode.followers,
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: _statCard(
+              '🔗',
+              following.toString(),
+              l10n?.translate('following') ?? 'Takip',
+              () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => FollowListScreen(
+                      uid: uid,
+                      mode: FollowListMode.following,
+                    ),
+                  ),
+                );
+              },
             ),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _statCard(
+    String emoji,
+    String value,
+    String label,
+    VoidCallback? onTap,
+  ) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.03),
+              blurRadius: 8,
+              offset: const Offset(0, 3),
+            ),
+          ],
+        ),
+        child: Column(
+          children: [
+            Text(emoji, style: const TextStyle(fontSize: 18)),
+            const SizedBox(height: 2),
+            Text(
+              value,
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
+            Text(
+              label,
+              style: const TextStyle(color: Colors.grey, fontSize: 9),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSectionTitle(String title) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 20, bottom: 16),
+      child: Text(
+        title,
+        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+      ),
+    );
+  }
+
+  Widget _buildLibraryPreview(List books) {
+    if (books.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.all(20),
+        child: Center(child: Text('Henüz kitap yok.')),
+      );
+    }
+
+    final displayBooks = books.take(3).toList();
+
+    return Column(
+      children: [
+        SizedBox(
+          height: 180,
+          child: ListView.builder(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            itemCount: displayBooks.length,
+            itemBuilder: (context, index) {
+              final b = displayBooks[index] as Book;
+              return Container(
+                width: 100,
+                margin: const EdgeInsets.only(right: 12),
+                child: Column(
+                  children: [
+                    Expanded(
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: CachedNetworkImage(
+                          imageUrl: b.kapakResmi,
+                          fit: BoxFit.cover,
+                          memCacheHeight: 250,
+                          memCacheWidth: 250,
+                          placeholder: (context, url) => Container(
+                            color: Colors.grey.shade200,
+                            child: const Center(
+                              child: CircularProgressIndicator(),
+                            ),
+                          ),
+                          errorWidget: (context, url, error) => Container(
+                            color: Colors.grey.shade200,
+                            child: const Icon(Icons.book, color: Colors.grey),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      b.kitapAdi,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+        if (books.length > 3)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: TextButton(
+              onPressed: widget.onNavigateToLibrary,
+              child: const Text(
+                'Tümünü Gör',
+                style: TextStyle(
+                  color: Color(0xFF6366F1),
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

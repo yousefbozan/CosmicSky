@@ -1,0 +1,79 @@
+﻿import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
+
+class ChatService {
+  final FirebaseFirestore _db = FirebaseFirestore.instance;
+  final FirebaseAuth _auth = FirebaseAuth.instance;
+
+  // Mesaj gönder
+  Future<void> sendMessage(String receiverId, String message) async {
+    final String currentUserId = _auth.currentUser!.uid;
+    final Timestamp timestamp = Timestamp.now();
+
+    // Sohbet ID'sini oluştur (Alfabetik sıralama ile benzersiz ID)
+    List<String> ids = [currentUserId, receiverId];
+    ids.sort();
+    String chatRoomId = ids.join("_");
+
+    await _db
+        .collection('chat_rooms')
+        .doc(chatRoomId)
+        .collection('messages')
+        .add({
+          'senderId': currentUserId,
+          'receiverId': receiverId,
+          'text': message,
+          'timestamp': timestamp,
+        });
+
+    // Sohbet odası bilgisini güncelle (Son mesaj vb. için)
+    await _db.collection('chat_rooms').doc(chatRoomId).set({
+      'participants': ids,
+      'lastMessage': message,
+      'lastMessageTime': timestamp,
+    }, SetOptions(merge: true));
+  }
+
+  /// Ensure the chat room document exists (creates participants + lastMessageTime)
+  Future<void> ensureChatRoom(String userId, String otherUserId) async {
+    try {
+      List<String> ids = [userId, otherUserId];
+      ids.sort();
+      String chatRoomId = ids.join("_");
+
+      await _db.collection('chat_rooms').doc(chatRoomId).set({
+        'participants': ids,
+        'lastMessageTime': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+    } catch (e) {
+      debugPrint('ensureChatRoom failed: $e');
+    }
+  }
+
+  // Mesajları getir (Stream)
+  Stream<QuerySnapshot> getMessages(String userId, String otherUserId) {
+    List<String> ids = [userId, otherUserId];
+    ids.sort();
+    String chatRoomId = ids.join("_");
+
+    try {
+      return _db
+          .collection('chat_rooms')
+          .doc(chatRoomId)
+          .collection('messages')
+          .orderBy('timestamp', descending: true)
+          .snapshots()
+          .handleError((e) {
+        // Log the error for diagnostics; StreamBuilder may still receive an error
+        // depending on the error type. This handler prevents unhandled stream
+        // errors from crashing the app in some environments.
+        debugPrint('Chat stream error for $chatRoomId: $e');
+      });
+    } catch (e) {
+      debugPrint('Failed to create chat stream for $chatRoomId: $e');
+      // Return an empty stream so UI can show empty state instead of crashing
+      return const Stream.empty();
+    }
+  }
+}

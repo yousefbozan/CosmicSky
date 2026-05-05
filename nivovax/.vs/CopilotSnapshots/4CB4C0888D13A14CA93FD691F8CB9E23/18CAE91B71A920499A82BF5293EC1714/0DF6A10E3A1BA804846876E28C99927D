@@ -1,0 +1,135 @@
+﻿import 'package:cloud_firestore/cloud_firestore.dart';
+
+class Book {
+  final String id;
+  final String title;
+  final String author;
+  final String coverUrl;
+  final String description;
+  final int pageCount;
+  final List<String> pages; // Kitap içeriğini sayfa sayfa tutan liste 📄
+  final String category; // Kategorilendirme alanı 🏷️
+  final String fullContent; // Firestore'dan gelen ham metin 📄
+
+  Book({
+    required this.id,
+    required this.title,
+    required this.author,
+    required this.coverUrl,
+    required this.description,
+    required this.pageCount,
+    required this.pages,
+    required this.category,
+    this.fullContent = '', // Varsayılan boş
+  });
+
+  // Farklı veri kaynakları için yardımcı getter (UI'da hata almamak için)
+  String get thumbnailUrl => coverUrl;
+
+  // 1. Standart JSON formatından dönüşüm (Local DB veya basit API'ler)
+  factory Book.fromJson(Map<String, dynamic> json) {
+    return Book(
+      id: json['id']?.toString() ?? '',
+      title: json['title']?.toString() ?? '',
+      author: json['author']?.toString() ?? '',
+      coverUrl:
+          json['coverUrl']?.toString() ??
+          json['thumbnailUrl']?.toString() ??
+          '',
+      description: json['description']?.toString() ?? '',
+      pageCount: json['pageCount'] is int
+          ? json['pageCount'] as int
+          : int.tryParse(json['pageCount']?.toString() ?? '') ?? 0,
+      pages: json['pages'] != null
+          ? List<String>.from(json['pages'] as List<dynamic>)
+          : [],
+      category: json['category']?.toString() ?? 'Genel',
+      fullContent: json['fullContent']?.toString() ?? '',
+    );
+  }
+
+  // 2. Google Books API formatı için özel dönüşüm
+  factory Book.fromGoogleBooks(Map<String, dynamic> item) {
+    final volumeInfo = item['volumeInfo'] as Map<String, dynamic>? ?? {};
+    final imageLinks = volumeInfo['imageLinks'] as Map<String, dynamic>? ?? {};
+
+    return Book(
+      id: item['id']?.toString() ?? '',
+      title: volumeInfo['title']?.toString() ?? '',
+      author:
+          (volumeInfo['authors'] as List<dynamic>?)?.join(', ') ??
+          'Bilinmeyen Yazar',
+      coverUrl: imageLinks['thumbnail']?.toString() ?? '',
+      description: volumeInfo['description']?.toString() ?? '',
+      pageCount: volumeInfo['pageCount'] is int
+          ? volumeInfo['pageCount'] as int
+          : int.tryParse(volumeInfo['pageCount']?.toString() ?? '') ?? 0,
+      pages: [], // Google API genellikle tam içeriği vermez
+      category:
+          (volumeInfo['categories'] as List<dynamic>?)?.first?.toString() ??
+          'Genel',
+      fullContent: '',
+    );
+  }
+
+  // 3. Firebase Firestore'dan veri çekmek için asıl metod ☁️
+  factory Book.fromFirestore(DocumentSnapshot doc) {
+    final data = doc.data() as Map<String, dynamic>? ?? {};
+
+    return Book(
+      id: doc.id,
+      title: data['title']?.toString() ?? '',
+      author: data['author']?.toString() ?? '',
+      coverUrl:
+          data['coverUrl']?.toString() ??
+          data['thumbnailUrl']?.toString() ??
+          '',
+      description: data['description']?.toString() ?? '',
+      pageCount: data['pageCount'] is int
+          ? data['pageCount'] as int
+          : int.tryParse(data['pageCount']?.toString() ?? '') ?? 0,
+      pages: data['pages'] != null
+          ? List<String>.from(data['pages'] as List<dynamic>)
+          : [],
+      category:
+          data['category']?.toString() ??
+          data['categoryId']?.toString() ??
+          'Genel',
+      fullContent: data['fullContent']?.toString() ?? '',
+    );
+  }
+
+  // 4. Kopya oluşturma fonksiyonu (Servis tarafında sayfaları güncellemek için kritik)
+  Book copyWith({
+    List<String>? pages,
+    int? pageCount,
+    String? category,
+    String? fullContent,
+  }) {
+    return Book(
+      id: id,
+      title: title,
+      author: author,
+      coverUrl: coverUrl,
+      description: description,
+      pageCount: pageCount ?? this.pageCount,
+      pages: pages ?? this.pages,
+      category: category ?? this.category,
+      fullContent: fullContent ?? this.fullContent,
+    );
+  }
+
+  // 5. Veriyi Firebase'e kaydederken veya gönderirken kullanacağımız format
+  Map<String, dynamic> toJson() {
+    return {
+      'title': title,
+      'author': author,
+      'coverUrl': coverUrl,
+      'description': description,
+      'pageCount': pageCount,
+      'pages': pages,
+      'category': category,
+      'fullContent': fullContent,
+    };
+  }
+}

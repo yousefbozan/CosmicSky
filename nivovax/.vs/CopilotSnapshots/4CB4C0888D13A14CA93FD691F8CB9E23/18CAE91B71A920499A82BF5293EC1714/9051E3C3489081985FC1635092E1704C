@@ -1,0 +1,977 @@
+﻿import 'package:flutter/material.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:nivovax/data/book_categories.dart';
+import 'package:nivovax/screens/categories_screen.dart';
+import 'package:nivovax/screens/category_detail_screen.dart';
+import 'package:nivovax/screens/profile_screen.dart';
+import 'package:nivovax/services/DBHelper.dart';
+import 'package:nivovax/services/book_service.dart';
+import 'package:nivovax/models/book.dart';
+import 'package:shimmer/shimmer.dart';
+import 'TrendingBookDetailScreen.dart';
+import 'AddBookscreen.dart';
+import 'search_result_screen.dart';
+import 'book_detail_screen.dart';
+import 'package:nivovax/widgets/empty_state.dart';
+import 'package:nivovax/services/auth_service.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+
+// =============================================================
+// ANA SAYFA (HOME CONTENT)
+// =============================================================
+class HomeContent extends StatefulWidget {
+  const HomeContent({super.key, this.onOpenEndDrawer});
+
+  /// [MainLayout] kabuğundaki çekmeceyi açar.
+  final VoidCallback? onOpenEndDrawer;
+
+  @override
+  State<HomeContent> createState() => _HomeContentState();
+}
+
+class _HomeContentState extends State<HomeContent> {
+  final ScrollController _scrollController = ScrollController();
+  List<Map<String, dynamic>> _userBooks = [];
+  late Future<Map<String, dynamic>> _featuredFuture;
+  late Future<List<dynamic>> _recommendationsFuture;
+
+  Future<List<dynamic>> _loadRecommendations() async {
+    final favs = await DBHelper().getUserFavoriteCategories();
+    String query = 'yazılım'; // Default
+    if (favs.isNotEmpty) {
+      query = favs.first;
+    }
+    return BookService().searchBooks(query);
+  }
+
+  Future<Map<String, dynamic>> _loadFeaturedBanner() async {
+    final auth = AuthService();
+    final uid = auth.currentUid;
+
+    Map<String, dynamic>? fireUser;
+    if (uid != null) {
+      fireUser = await auth.getUserData(uid);
+    }
+
+    // Eğer Firestore'da veri yoksa veya kullanıcı giriş yapmamışsa rastgele bir kullanıcı (veya misafir) gösterelim
+    // Gerçek bir uygulamada burada "haftanın seçileni" olan özel bir döküman okunur.
+
+    final s = await DBHelper().getLibrarySummary();
+    final followers = fireUser?['stats']?['followers'] as int? ?? 0;
+
+    final fallbackUser = {
+      'username': auth.getDisplayName,
+      'handle': auth.getDisplayName.toLowerCase().replaceAll(' ', '_'),
+      'avatarUrl': null,
+    };
+
+    return {
+      'user': fireUser ?? fallbackUser,
+      'summary': s,
+      'followers': followers,
+      'isFireUser': fireUser != null,
+    };
+  }
+
+  // Veritabanından verileri çek
+  Future<void> _refreshBooks() async {
+    final data = await DBHelper().getBooks();
+    if (!mounted) return;
+    setState(() {
+      _userBooks = data;
+      _featuredFuture = _loadFeaturedBanner();
+      _recommendationsFuture = _loadRecommendations();
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+
+    // 1. Mevcut UI verilerini yükle
+    _featuredFuture = _loadFeaturedBanner();
+    _recommendationsFuture = _loadRecommendations();
+    _refreshBooks();
+
+    // 2. Tek seferlik çalışacak güncelleme fonksiyonunu tetikle
+    // Not: Bu işlem bittikten ve Firestore güncellendikten sonra bu satırı silebilirsin.
+    _updateDescriptionsOnce();
+  }
+
+  // Bu fonksiyonu sayfa sınıfının (State) içine ekle
+  void _updateDescriptionsOnce() async {
+    debugPrint("🚀 Firestore açıklamaları güncelleme işlemi başlatıldı...");
+
+    try {
+      final service = BookService();
+      await service.updateAllBookDescriptions();
+      debugPrint(
+        "✅ Güncelleme başarıyla tamamlandı! Artık bu fonksiyonu koddan kaldırabilirsin.",
+      );
+    } catch (e) {
+      debugPrint("❌ Güncelleme sırasında hata oluştu: $e");
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // Auth guard: if not logged in, don't render
+    final firebaseUser = FirebaseAuth.instance.currentUser;
+    if (firebaseUser == null) return const SizedBox.shrink();
+
+    return Scaffold(
+      backgroundColor: const Color(0xFFF8F9FE),
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        elevation: 0,
+        leading: Padding(
+          padding: const EdgeInsets.only(left: 16),
+          child: Image.network(
+            'https://i.ibb.co/vzS8nN7/dragon-logo.png',
+            width: 40,
+            errorBuilder: (context, error, stackTrace) =>
+                const Icon(Icons.menu_book, color: Color(0xFF6366F1)),
+          ),
+        ),
+        title: const Text(
+          'NIVOVAX',
+          style: TextStyle(
+            color: Color(0xFF6366F1),
+            fontWeight: FontWeight.w900,
+            letterSpacing: 1.5,
+          ),
+        ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.menu_rounded, color: Colors.black, size: 30),
+            onPressed: widget.onOpenEndDrawer,
+          ),
+          const SizedBox(width: 8),
+        ],
+      ),
+      floatingActionButton: FloatingActionButton(
+        onPressed: () {
+          Navigator.push(
+            context,
+            MaterialPageRoute(builder: (context) => const AddBookScreen()),
+          ).then((value) => _refreshBooks());
+        },
+        backgroundColor: const Color(0xFF6366F1),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
+        child: const Icon(Icons.add, color: Colors.white, size: 30),
+      ),
+      body: RefreshIndicator(
+        onRefresh: _refreshBooks,
+        child: SingleChildScrollView(
+          controller: _scrollController,
+          physics: const AlwaysScrollableScrollPhysics(),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _buildSearchBar(context),
+
+              // ISTATISTIK PANELI (Gerçek DB'den çekiyor)
+              _buildStatCards(),
+
+              _buildYourSpecialBanner(context),
+
+              FutureBuilder<List<dynamic>>(
+                future: _recommendationsFuture,
+                builder: (context, snapshot) {
+                  if (snapshot.connectionState == ConnectionState.waiting) {
+                    return const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 20),
+                      child: Center(
+                        child: Column(
+                          children: [
+                            CircularProgressIndicator(color: Color(0xFF6366F1)),
+                            SizedBox(height: 10),
+                            Text(
+                              "Kitaplar yükleniyor...",
+                              style: TextStyle(color: Colors.grey),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }
+                  return _buildRecommendationsSection();
+                },
+              ),
+
+              _buildSectionTitle('Kategoriler'),
+              _buildYourCategoryGrid(context),
+
+              const SizedBox(height: 30),
+
+              _buildTrendingSectionTitle(),
+              const SizedBox(height: 15),
+
+              // Öne Çıkan Kitap (Trend)
+              _buildTrendingBookCard(
+                context,
+                'Sessizliğin Şiirleri',
+                'Nazım Hikmet',
+                'https://i.dr.com.tr/cache/600x600-0/originals/0000000064360-1.jpg',
+              ),
+
+              const SizedBox(height: 30),
+
+              // --- KÜTÜPHANEM (GERÇEK VERİLER) ---
+              _buildSectionTitle('Kütüphanemdeki Kitaplar'),
+
+              _userBooks.isEmpty
+                  ? _buildEmptyState()
+                  : ListView.builder(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      itemCount: _userBooks.length,
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                      itemBuilder: (context, index) {
+                        final book = _userBooks[index];
+                        return _buildBookItemWithDismissible(book);
+                      },
+                    ),
+
+              const SizedBox(height: 30),
+
+              _buildSectionTitle('Haftanın En Seçkin Profili'),
+              _buildFeaturedProfile(),
+
+              const SizedBox(height: 40),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // --- WIDGETLAR ---
+
+  Widget _buildEmptyState() {
+    return const EmptyState(
+      icon: Icons.collections_bookmark_rounded,
+      title: 'Kütüphaneniz henüz boş.',
+      subtitle:
+          'Hemen kategorileri keşfet veya bir kitap ara, kütüphaneni doldurmaya başla.',
+    );
+  }
+
+  Widget _buildBookItemWithDismissible(Map<String, dynamic> book) {
+    return Dismissible(
+      key: Key(book['id'].toString()),
+      direction: DismissDirection.endToStart,
+      background: Container(
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.only(right: 20),
+        margin: const EdgeInsets.only(bottom: 15),
+        decoration: BoxDecoration(
+          color: Colors.redAccent,
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: const Icon(Icons.delete, color: Colors.white),
+      ),
+      onDismissed: (direction) async {
+        await DBHelper().deleteBook(book['id']);
+        _refreshBooks();
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text("${book['title']} silindi.")));
+      },
+      child: _BounceWrapper(
+        onTap: () {
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (context) => TrendingBookDetailScreen(
+                id: book['id'],
+                title: book['title'],
+                author: book['author'],
+                progress: book['progress'] ?? 0,
+                imageUrl:
+                    'https://images.unsplash.com/photo-1524995997946-a1c2e315a42f?q=80&w=1000&auto=format&fit=crop',
+              ),
+            ),
+          ).then((value) => _refreshBooks());
+        },
+        child: _buildBookListItem(book),
+      ),
+    );
+  }
+
+  Widget _buildStatCards() {
+    return FutureBuilder<Map<String, dynamic>>(
+      future: DBHelper().getLibrarySummary(),
+      builder: (context, snapshot) {
+        final stats =
+            snapshot.data ?? {'total': 0, 'completed': 0, 'average': 0};
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+          child: Row(
+            children: [
+              _statItem(
+                "Kitaplarım",
+                stats['total'].toString(),
+                Icons.book_rounded,
+                const Color(0xFF6366F1),
+              ),
+              const SizedBox(width: 15),
+              _statItem(
+                "Bitenler",
+                stats['completed'].toString(),
+                Icons.check_circle_rounded,
+                Colors.green,
+              ),
+              const SizedBox(width: 15),
+              _statItem(
+                "Başarı",
+                "%${stats['average']}",
+                Icons.auto_graph_rounded,
+                Colors.orange,
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildRecommendationsSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildSectionTitle('Sana Özel Öneriler'),
+        SizedBox(
+          height: 220,
+          child: FutureBuilder<List<dynamic>>(
+            future: _recommendationsFuture,
+            builder: (context, snapshot) {
+              if (snapshot.connectionState == ConnectionState.waiting) {
+                return _buildShimmerRecommendations();
+              }
+              final data = snapshot.data ?? [];
+              if (data.isEmpty) {
+                return const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 20),
+                  child: Text(
+                    "Şu anda sizin için önerilecek bir içerik bulunmuyor.",
+                    style: TextStyle(color: Colors.grey),
+                  ),
+                );
+              }
+
+              final books = data.map((e) => Book.fromJson(e)).toList();
+
+              return ListView.builder(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 15),
+                itemCount: books.length,
+                itemBuilder: (context, index) {
+                  final book = books[index];
+                  return _buildRecommendationCard(book);
+                },
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildRecommendationCard(Book book) {
+    return GestureDetector(
+      onTap: () {
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (context) => BookDetailScreen(book: book)),
+        );
+      },
+      child: Container(
+        width: 130,
+        margin: const EdgeInsets.symmetric(horizontal: 5),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(15),
+                child: CachedNetworkImage(
+                  imageUrl: book.thumbnailUrl,
+                  fit: BoxFit.cover,
+                  width: double.infinity,
+                  placeholder: (context, url) => Container(
+                    color: Colors.grey[100],
+                    child: const Center(
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  ),
+                  errorWidget: (context, url, error) => Container(
+                    color: Colors.grey[200],
+                    child: const Icon(Icons.book, color: Colors.grey),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              book.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+            ),
+            Text(
+              book.author,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Colors.grey, fontSize: 11),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildShimmerRecommendations() {
+    return ListView.builder(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 15),
+      itemCount: 4,
+      itemBuilder: (context, index) => Shimmer.fromColors(
+        baseColor: Colors.grey[300]!,
+        highlightColor: Colors.grey[100]!,
+        child: Container(
+          width: 130,
+          margin: const EdgeInsets.symmetric(horizontal: 5),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(15),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _statItem(String title, String value, IconData icon, Color color) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.all(15),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(20),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.03),
+              blurRadius: 10,
+            ),
+          ],
+        ),
+        child: Column(
+          children: [
+            Icon(icon, color: color, size: 24),
+            const SizedBox(height: 8),
+            Text(
+              value,
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+            ),
+            Text(
+              title,
+              style: const TextStyle(color: Colors.grey, fontSize: 11),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSearchBar(BuildContext context) {
+    final TextEditingController searchController = TextEditingController();
+
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(15),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.05),
+            blurRadius: 10,
+          ),
+        ],
+      ),
+      child: TextField(
+        controller: searchController,
+        onSubmitted: (value) {
+          if (value.isNotEmpty) {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (context) => SearchResultScreen(query: value),
+              ),
+            );
+          }
+        },
+        decoration: const InputDecoration(
+          hintText: "Kitap, yazar veya tür ara...",
+          prefixIcon: Icon(Icons.search, color: Color(0xFF6366F1)),
+          border: InputBorder.none,
+          contentPadding: EdgeInsets.symmetric(vertical: 15),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildYourSpecialBanner(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.all(20),
+      width: double.infinity,
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFFAD76FF), Color(0xFF8B5CF6), Color(0xFF3B82F6)],
+        ),
+        borderRadius: BorderRadius.circular(35),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF6366F1).withValues(alpha: 0.4),
+            blurRadius: 25,
+            offset: const Offset(0, 12),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(35),
+        child: Stack(
+          children: [
+            Positioned(
+              left: -30,
+              top: -30,
+              child: CircleAvatar(
+                radius: 80,
+                backgroundColor: Colors.white.withValues(alpha: 0.15),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(30),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Okumanın sosyal bir\ndeneyime dönüştüğü dünya',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 24,
+                      fontWeight: FontWeight.bold,
+                      height: 1.2,
+                    ),
+                  ),
+                  const SizedBox(height: 30),
+                  _BounceWrapper(
+                    onTap: () => _scrollController.animateTo(
+                      800,
+                      duration: const Duration(milliseconds: 1000),
+                      curve: Curves.easeInOutQuart,
+                    ),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 20,
+                        vertical: 12,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: const Text(
+                        'Keşfetmeye Başla',
+                        style: TextStyle(
+                          color: Color(0xFF4338CA),
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildYourCategoryGrid(BuildContext context) {
+    const previewCount = 6;
+    final preview = allBookCategories.take(previewCount).toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 2,
+            crossAxisSpacing: 15,
+            mainAxisSpacing: 15,
+            childAspectRatio: 1.4,
+          ),
+          itemCount: preview.length,
+          itemBuilder: (context, index) {
+            final selectedCategory = preview[index];
+
+            return _BounceWrapper(
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) =>
+                        CategoryDetailScreen(category: selectedCategory),
+                  ),
+                );
+              },
+
+              child: Container(
+                decoration: BoxDecoration(
+                  color: selectedCategory.backgroundColor,
+                  borderRadius: BorderRadius.circular(20),
+                ),
+
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+
+                  children: [
+                    Text(
+                      selectedCategory.emoji,
+                      style: const TextStyle(fontSize: 28),
+                    ),
+
+                    const SizedBox(height: 4),
+
+                    Text(
+                      selectedCategory.title,
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: selectedCategory.titleColor,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+
+                    const SizedBox(height: 2),
+
+                    Text(
+                      selectedCategory.homeBrowseHint ??
+                          selectedCategory.tagline,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: selectedCategory.titleColor.withValues(
+                          alpha: 0.65,
+                        ),
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+          child: TextButton.icon(
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const CategoriesScreen(),
+                ),
+              );
+            },
+            icon: const Icon(Icons.grid_view_rounded, color: Color(0xFF6366F1)),
+            label: Text(
+              'Tüm kategoriler (${allBookCategories.length})',
+              style: const TextStyle(
+                color: Color(0xFF6366F1),
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTrendingBookCard(
+    BuildContext context,
+    String title,
+    String author,
+    String imageUrl,
+  ) {
+    return _BounceWrapper(
+      onTap: () {
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (context) => TrendingBookDetailScreen(
+              title: title,
+              author: author,
+              imageUrl: imageUrl,
+            ),
+          ),
+        );
+      },
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 20),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(20),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.04),
+              blurRadius: 10,
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            ClipRRect(
+              borderRadius: const BorderRadius.horizontal(
+                left: Radius.circular(20),
+              ),
+              child: CachedNetworkImage(
+                imageUrl: imageUrl,
+                width: 90,
+                height: 110,
+                fit: BoxFit.cover,
+                placeholder: (context, url) => Container(
+                  width: 90,
+                  color: Colors.grey[100],
+                  child: const Center(
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                ),
+                errorWidget: (context, url, error) => Container(
+                  width: 90,
+                  color: Colors.grey[200],
+                  child: const Icon(Icons.book, color: Colors.grey),
+                ),
+              ),
+            ),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.all(15),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 16,
+                      ),
+                    ),
+                    Text(
+                      author,
+                      style: const TextStyle(color: Colors.grey, fontSize: 13),
+                    ),
+                    const Text(
+                      'Trend Kitap',
+                      style: TextStyle(
+                        color: Color(0xFF6366F1),
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const Icon(Icons.arrow_forward_ios, size: 14, color: Colors.grey),
+            const SizedBox(width: 15),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBookListItem(Map<String, dynamic> book) {
+    double progressValue = (book['progress'] ?? 0).toDouble();
+    return Container(
+      margin: const EdgeInsets.only(bottom: 15),
+      padding: const EdgeInsets.all(15),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.02),
+            blurRadius: 10,
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFF6366F1).withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(15),
+            ),
+            child: const Text('📖', style: TextStyle(fontSize: 24)),
+          ),
+          const SizedBox(width: 15),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  book['title'] ?? 'İsimsiz',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16,
+                  ),
+                ),
+                Text(
+                  book['author'] ?? 'Yazar',
+                  style: const TextStyle(color: Colors.grey, fontSize: 13),
+                ),
+                const SizedBox(height: 8),
+                LinearProgressIndicator(
+                  value: progressValue / 100,
+                  backgroundColor: Colors.grey[200],
+                  color: const Color(0xFF6366F1),
+                  minHeight: 6,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          const Icon(Icons.arrow_forward_ios, size: 14, color: Colors.grey),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFeaturedProfile() {
+    return FutureBuilder<Map<String, dynamic>>(
+      future: _featuredFuture,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const SizedBox();
+        }
+        final bundle = snapshot.data;
+        final userData = bundle?['user'] as Map<String, dynamic>?;
+        final summary = bundle?['summary'] as Map<String, dynamic>? ?? {};
+        final followers = bundle?['followers'] as int? ?? 0;
+
+        final String name = userData?['username'] ?? 'Kitap Kurdu';
+        final String handleRaw = userData?['handle'] as String? ?? '';
+        final String handle = handleRaw.isEmpty
+            ? '@${DBHelper.slugHandle(name)}'
+            : (handleRaw.startsWith('@') ? handleRaw : '@$handleRaw');
+        final String? avatarUrl = userData?['avatarUrl'] as String?;
+
+        return _BounceWrapper(
+          onTap: () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (context) => const ProfileScreen()),
+          ),
+          child: Container(
+            margin: const EdgeInsets.all(20),
+            padding: const EdgeInsets.all(25),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFFBE6),
+              borderRadius: BorderRadius.circular(30),
+              border: Border.all(color: const Color(0xFFFFE58F)),
+            ),
+            child: Column(
+              children: [
+                Hero(
+                  tag: 'profile_pic',
+                  child: CircleAvatar(
+                    radius: 40,
+                    backgroundColor: const Color(
+                      0xFF6366F1,
+                    ).withValues(alpha: 0.15),
+                    backgroundImage: avatarUrl != null && avatarUrl.isNotEmpty
+                        ? CachedNetworkImageProvider(avatarUrl)
+                        : null,
+                    child: avatarUrl == null || avatarUrl.isEmpty
+                        ? Text(
+                            name.isNotEmpty ? name[0].toUpperCase() : 'K',
+                            style: const TextStyle(
+                              fontSize: 32,
+                              fontWeight: FontWeight.bold,
+                              color: Color(0xFF6366F1),
+                            ),
+                          )
+                        : null,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  name,
+                  style: const TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                Text(handle, style: const TextStyle(color: Colors.grey)),
+                const SizedBox(height: 20),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceAround,
+                  children: [
+                    _readerStat("📚", "${summary['total'] ?? 0}", "Kitap"),
+                    _readerStat("👥", "$followers", "Takipçi"),
+                    _readerStat("✅", "${summary['completed'] ?? 0}", "Biten"),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _readerStat(String emoji, String value, String label) => Column(
+    children: [
+      Text(emoji, style: const TextStyle(fontSize: 18)),
+      Text(value, style: const TextStyle(fontWeight: FontWeight.bold)),
+      Text(label, style: const TextStyle(color: Colors.grey, fontSize: 11)),
+    ],
+  );
+
+  Widget _buildSectionTitle(String title) => Padding(
+    padding: const EdgeInsets.only(left: 20, top: 20, bottom: 15),
+    child: Text(
+      title,
+      style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+    ),
+  );
+
+  Widget _buildTrendingSectionTitle() => const Padding(
+    padding: EdgeInsets.symmetric(horizontal: 20),
+    child: Row(
+      children: [
+        Icon(Icons.trending_up, color: Color(0xFF6366F1)),
+        SizedBox(width: 10),
+        Text(
+          'Trend Olanlar',
+          style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+        ),
+      ],
+    ),
+  );
+}
+
+class _BounceWrapper extends StatelessWidget {
+  final Widget child;
+  final VoidCallback onTap;
+  const _BounceWrapper({required this.child, required this.onTap});
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(onTap: onTap, child: child);
+  }
+}

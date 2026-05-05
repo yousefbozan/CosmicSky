@@ -1,10 +1,20 @@
 import 'package:flutter/material.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import '../services/auth_service.dart';
 
 class CustomDrawer extends StatelessWidget {
   const CustomDrawer({super.key});
 
   @override
   Widget build(BuildContext context) {
+    final user = FirebaseAuth.instance.currentUser;
+    final authService = AuthService();
+    final String name = authService.getDisplayName;
+    final String handle = user?.isAnonymous == true
+        ? '@misafir'
+        : '@${user?.email?.split('@').first ?? 'okur'}';
+
     return Drawer(
       width: MediaQuery.of(context).size.width * 0.75,
       shape: const RoundedRectangleBorder(
@@ -18,25 +28,32 @@ class CustomDrawer extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.all(20),
               child: Row(
-                children: const [
+                children: [
                   CircleAvatar(
                     radius: 30,
-                    backgroundImage: NetworkImage(
-                      'https://i.pravatar.cc/150?u=user',
+                    backgroundColor: const Color(
+                      0xFF6366F1,
+                    ).withValues(alpha: 0.1),
+                    child: Text(
+                      name[0].toUpperCase(),
+                      style: const TextStyle(
+                        color: Color(0xFF6366F1),
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
-                  SizedBox(width: 15),
+                  const SizedBox(width: 15),
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Zeynep Yilmaz',
-                        style: TextStyle(
+                        name,
+                        style: const TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.bold,
                         ),
                       ),
-                      Text('@zeynepy', style: TextStyle(color: Colors.grey)),
+                      Text(handle, style: const TextStyle(color: Colors.grey)),
                     ],
                   ),
                 ],

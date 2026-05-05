@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
 
+import 'package:nivovax/services/auth_service.dart';
+import '../services/book_service.dart';
+import '../l10n/app_localizations.dart';
+import 'custom_drawer.dart';
+import 'feed_screen.dart';
 import 'home_screen.dart';
-
-import 'categories_screen.dart';
-
+import 'library_screen.dart';
+import 'search_screen.dart';
+import 'chat_list_screen.dart';
 import 'profile_screen.dart';
-
-import 'library_screen.dart'; // Yeni kütüphane sayfanı import etmeyi unutma bro
 
 class MainLayout extends StatefulWidget {
   const MainLayout({super.key});
@@ -16,263 +19,103 @@ class MainLayout extends StatefulWidget {
 }
 
 class _MainLayoutState extends State<MainLayout> {
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   int _currentIndex = 0;
 
-  // Sayfaları buraya kütüphaneyi de dahil ederek dizdik
+  @override
+  void initState() {
+    super.initState();
+    AuthService().ensureUserDocument();
+    BookService().seedInitialBooks();
+  }
 
-  final List<Widget> _pages = [
-    HomeContent(), // Index 0: Ana Sayfa
+  void _openEndDrawer() {
+    _scaffoldKey.currentState?.openEndDrawer();
+  }
 
-    const CategoriesScreen(), // Index 1: Kategoriler
+  void _navigateToExplore() {
+    setState(() {
+      _currentIndex = 1; // Keşfet tab index
+    });
+  }
 
-    const LibraryScreen(), // Index 2: Kütüphanem (Yeni!)
+  void _navigateToLibrary() {
+    setState(() {
+      _currentIndex = 2; // Kütüphanem tab index
+    });
+  }
 
-    const ProfileScreen(), // Index 3: Profil
-  ];
+  void _navigateToFeed() {
+    setState(() {
+      _currentIndex = 0; // Akış tab index
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
+    // ignore: unused_local_variable
+    final l10n = AppLocalizations.of(context);
+
     return Scaffold(
-      body: _pages[_currentIndex],
-
-      // Sağdan açılan çekmece (Güncellendi!)
-      endDrawer: const CustomDrawer(),
-
+      key: _scaffoldKey,
+      endDrawer: CustomDrawer(
+        onSelectTab: (index) => setState(() => _currentIndex = index),
+      ),
+      body: IndexedStack(
+        index: _currentIndex,
+        children: [
+          FeedScreen(onOpenEndDrawer: _openEndDrawer), // Akış
+          HomeContent(onOpenEndDrawer: _openEndDrawer), // Keşfet
+          LibraryScreen(
+            onOpenEndDrawer: _openEndDrawer,
+            onNavigateToExplore: _navigateToExplore,
+          ), // Kütüphanem
+          SearchScreen(), // Kullanıcı Ara
+          ChatListScreen(), // Mesajlar
+          ProfileScreen(
+            onOpenEndDrawer: _openEndDrawer,
+            onNavigateToLibrary: _navigateToLibrary,
+            onNavigateToFeed: _navigateToFeed,
+          ), // Profilim
+        ],
+      ),
       bottomNavigationBar: BottomNavigationBar(
         currentIndex: _currentIndex,
-
         selectedItemColor: const Color(0xFF6366F1),
-
         unselectedItemColor: Colors.grey,
-
-        type: BottomNavigationBarType.fixed, // 4 item olduğu için fixed olmalı
-
+        type: BottomNavigationBarType.fixed,
         onTap: (index) {
           setState(() {
             _currentIndex = index;
           });
         },
-
-        items: const [
+        items: [
           BottomNavigationBarItem(
-            icon: Icon(Icons.home_rounded),
-
+            icon: const Icon(Icons.dynamic_feed_rounded),
+            label: 'Akış',
+          ),
+          BottomNavigationBarItem(
+            icon: const Icon(Icons.auto_awesome_mosaic_rounded),
             label: 'Keşfet',
           ),
-
           BottomNavigationBarItem(
-            icon: Icon(Icons.category_rounded),
-
-            label: 'Kategoriler',
+            icon: const Icon(Icons.collections_bookmark_rounded),
+            label: 'Kütüphanem',
           ),
-
           BottomNavigationBarItem(
-            icon: Icon(Icons.collections_bookmark_rounded), // Kütüphane ikonu
-
-            label: 'Kitaplığım',
+            icon: const Icon(Icons.search_rounded),
+            label: 'Kullanıcı Ara',
           ),
-
           BottomNavigationBarItem(
-            icon: Icon(Icons.person_rounded),
-
-            label: 'Profil',
+            icon: const Icon(Icons.chat_bubble_outline_rounded),
+            label: 'Mesajlar',
+          ),
+          BottomNavigationBarItem(
+            icon: const Icon(Icons.person_rounded),
+            label: 'Profilim',
           ),
         ],
       ),
-    );
-  }
-}
-
-// ================= GÜNCELLENMİŞ CUSTOM DRAWER =================
-
-class CustomDrawer extends StatelessWidget {
-  const CustomDrawer({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return Drawer(
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.only(
-          topLeft: Radius.circular(30),
-
-          bottomLeft: Radius.circular(30),
-        ),
-      ),
-
-      child: Column(
-        children: [
-          // Drawer Header
-          DrawerHeader(
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                colors: [Color(0xFFAD76FF), Color(0xFF6366F1)],
-              ),
-            ),
-
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-
-              children: [
-                const CircleAvatar(
-                  radius: 35,
-
-                  backgroundColor: Colors.white24,
-
-                  child: Icon(Icons.person, size: 40, color: Colors.white),
-                ),
-
-                const SizedBox(width: 15),
-
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-
-                    mainAxisAlignment: MainAxisAlignment.center,
-
-                    children: const [
-                      Text(
-                        'NIVOVAX',
-
-                        style: TextStyle(
-                          color: Colors.white,
-
-                          fontSize: 20,
-
-                          fontWeight: FontWeight.w900,
-
-                          letterSpacing: 1.5,
-                        ),
-                      ),
-
-                      Text(
-                        'Hoş geldin bro!',
-
-                        style: TextStyle(color: Colors.white70, fontSize: 12),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          // Menü İçeriği
-          Expanded(
-            child: ListView(
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-
-              children: [
-                _drawerItem(
-                  Icons.notifications_active_outlined,
-
-                  'Bildirimler',
-
-                  () {},
-                ),
-
-                _drawerItem(
-                  Icons.bookmark_outline_rounded,
-
-                  'Kaydedilenler',
-
-                  () {},
-                ),
-
-                _drawerItem(
-                  Icons.dark_mode_outlined,
-
-                  'Gece Modu',
-
-                  () {},
-
-                  isSwitch: true,
-                ),
-
-                const Divider(indent: 20, endIndent: 20),
-
-                _drawerItem(
-                  Icons.security_outlined,
-
-                  'Gizlilik ve Güvenlik',
-
-                  () {},
-                ),
-
-                _drawerItem(Icons.info_outline_rounded, 'Hakkımızda', () {}),
-
-                _drawerItem(
-                  Icons.contact_support_outlined,
-
-                  'Bize Ulaşın',
-
-                  () {},
-                ),
-              ],
-            ),
-          ),
-
-          // Alt Kısım: Çıkış Yap
-          Padding(
-            padding: const EdgeInsets.all(20),
-
-            child: ListTile(
-              tileColor: Colors.red.shade50,
-
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(15),
-              ),
-
-              leading: const Icon(
-                Icons.logout_rounded,
-
-                color: Colors.redAccent,
-              ),
-
-              title: const Text(
-                'Çıkış Yap',
-
-                style: TextStyle(
-                  color: Colors.redAccent,
-
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-
-              onTap: () => Navigator.pop(context),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // Menü Elemanı Oluşturucu
-
-  Widget _drawerItem(
-    IconData icon,
-
-    String title,
-
-    VoidCallback onTap, {
-
-    bool isSwitch = false,
-  }) {
-    return ListTile(
-      leading: Icon(icon, color: const Color(0xFF6366F1)),
-
-      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w500)),
-
-      trailing: isSwitch
-          ? Switch(
-              value: false,
-
-              onChanged: (v) {},
-
-              activeColor: const Color(0xFF6366F1),
-            )
-          : const Icon(Icons.chevron_right_rounded, color: Colors.grey),
-
-      onTap: onTap,
     );
   }
 }

@@ -1,0 +1,175 @@
+﻿import 'package:flutter/material.dart';
+import '../services/DBHelper.dart';
+import '../widgets/book_card.dart';
+import 'AddBookScreen.dart';
+import 'book_detail_screen.dart';
+import '../widgets/empty_state.dart';
+import '../models/book.dart';
+import 'reader_view_screen.dart';
+
+class LibraryScreen extends StatefulWidget {
+  const LibraryScreen({super.key, this.onOpenEndDrawer});
+
+  final VoidCallback? onOpenEndDrawer;
+
+  @override
+  State<LibraryScreen> createState() => _LibraryScreenState();
+}
+
+class _LibraryScreenState extends State<LibraryScreen> {
+  List<Map<String, dynamic>> _books = [];
+  bool _isLoading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadBooks();
+  }
+
+  Future<void> _loadBooks() async {
+    setState(() => _isLoading = true);
+    final books = await DBHelper().getBooks();
+    setState(() {
+      _books = books;
+      _isLoading = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFFF8F9FE),
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        elevation: 0,
+        title: const Row(
+          children: [
+            Icon(Icons.collections_bookmark_rounded, color: Color(0xFF6366F1)),
+            SizedBox(width: 10),
+            Text(
+              'Kütüphanem',
+              style: TextStyle(
+                color: Colors.black87,
+                fontWeight: FontWeight.w800,
+                fontSize: 20,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.search_rounded, color: Colors.black87),
+            onPressed: () {
+              // Arama mantığı buraya gelecek
+            },
+          ),
+          IconButton(
+            icon: const Icon(
+              Icons.menu_rounded,
+              color: Colors.black87,
+              size: 28,
+            ),
+            onPressed: widget.onOpenEndDrawer,
+          ),
+          const SizedBox(width: 4),
+        ],
+      ),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : _books.isEmpty
+          ? EmptyState(
+              icon: Icons.collections_bookmark_rounded,
+              title: 'Kütüphaneniz boş.',
+              subtitle:
+                  'Hadi en sevdiğin kitapları ekleyerek okuma serüvenine başla.',
+              actionLabel: 'Kitap Ekle',
+              onAction: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (context) => const AddBookScreen()),
+              ).then((_) => _loadBooks()),
+            )
+          : RefreshIndicator(
+              onRefresh: _loadBooks,
+              color: const Color(0xFF6366F1),
+              child: GridView.builder(
+                padding: const EdgeInsets.all(16),
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 2,
+                  childAspectRatio: 0.68,
+                  crossAxisSpacing: 16,
+                  mainAxisSpacing: 16,
+                ),
+                itemCount: _books.length,
+                itemBuilder: (context, index) {
+                  final bookMap = _books[index];
+
+                  // 1. Sayfa listesini güvenli bir şekilde oluştur
+                  List<String> bookPages = [];
+                  if (bookMap['pages'] != null) {
+                    if (bookMap['pages'] is List) {
+                      bookPages = List<String>.from(bookMap['pages']);
+                    } else if (bookMap['pages'] is String &&
+                        (bookMap['pages'] as String).isNotEmpty) {
+                      // Eğer String olarak kaydedilmişse (örneğin virgülle ayrılmış)
+                      bookPages = (bookMap['pages'] as String).split(
+                        '|||',
+                      ); // Ayırıcıya göre böl
+                    }
+                  }
+
+                  // 2. Book nesnesini map'ten gelen verilerle oluştur
+                  final book = Book(
+                    id: bookMap['id']?.toString() ?? '',
+                    title: bookMap['title']?.toString() ?? 'Başlıksız',
+                    author: bookMap['author']?.toString() ?? 'Bilinmeyen Yazar',
+                    coverUrl: bookMap['coverUrl']?.toString() ?? '',
+                    description: bookMap['description']?.toString() ?? '',
+                    fullContent: bookMap['fullContent']?.toString() ?? '',
+                    category: bookMap['category']?.toString() ?? 'Genel',
+                    pages: bookPages,
+                    pageCount: bookPages.isNotEmpty
+                        ? bookPages.length
+                        : (bookMap['pageCount'] ?? 0),
+                  );
+
+                  return BookCard(
+                    title: book.title,
+                    author: book.author,
+                    coverUrl: book.thumbnailUrl,
+                    progress: (bookMap['progress'] ?? 0.0 as num).toDouble(),
+                    onTap: () {
+                      // Eğer sayfalar varsa okuyucuya, yoksa detaya git
+                      if (book.pages.isNotEmpty ||
+                          book.fullContent.isNotEmpty) {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (context) => ReaderViewScreen(book: book),
+                          ),
+                        ).then((_) => _loadBooks());
+                      } else {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (context) => BookDetailScreen(book: book),
+                          ),
+                        ).then((_) => _loadBooks());
+                      }
+                    },
+                  );
+                },
+              ),
+            ),
+      floatingActionButton: FloatingActionButton(
+        onPressed: () {
+          Navigator.push(
+            context,
+            MaterialPageRoute(builder: (context) => const AddBookScreen()),
+          ).then((_) => _loadBooks());
+        },
+        backgroundColor: const Color(0xFF6366F1),
+        child: const Icon(Icons.add, color: Colors.white),
+      ),
+    );
+  }
+}
